@@ -6,12 +6,23 @@
 //
 // Model (fitted on the 12 public practice snapshots, whose references carry
 // every game's true 30-day outcome; leave-one-case-out validation scores
-// 92/100 dev points, mean DCG 0.713, same as in-sample):
+// 92/100 dev points, mean DCG 0.725 in-sample and 0.715 leave-one-case-out
+// — the baseline without the launch-growth term scored 0.713 both ways.
+// Only one practice case misses the 0.4 bar: a quiet week whose second
+// breakout is a four-day-old game with no discernible signal at snapshot
+// time; the launch-growth term lifts it from 16th to 12th in that week's
+// ranking, but not into the top 3 it would need):
 //
 //  1. Per game, a median 30-day projection:
 //     - Young games (<= 6 non-zero days): log outcome ~ log(last day) +
-//       favorites share + session length + platform climate. New launches
-//       are lottery tickets: their first-day volume barely matters, their
+//       favorites share + session length + platform climate + launch
+//       growth. Launch growth is log(last non-zero day / first non-zero
+//       day): a young game whose daily visits nearly doubled over its
+//       first days is a much better bet than one that merely held steady
+//       at the same last-day volume (in the 12 practice snapshots the
+//       launch-growth term is the strongest single addition to the young
+//       regression, t = 6.3, R^2 0.581 -> 0.623). New launches are
+//       lottery tickets: their first-day volume barely matters, their
 //       engagement (favorites per visit, session length) is the signal.
 //     - Established games: log growth multiplier ~ log-linear slope of the
 //       daily series, but only when the growth is SUSTAINED (last day near
@@ -53,11 +64,12 @@ const C = {
   const: 0.06, slope: -4.31, sustain: 0.53, inter: 15.74, fav: 1.37,
   sess: 0.16, maxshare: -2.97, logm3: -0.05, logr3v3: -0.6,
 };
-// Log-outcome regression (young games).
-const NC = { const: 3.94, loglast: 0.81, fav: 5.76, sess: 0.54, clim: 1.07 };
+// Log-outcome regression (young games), refit with the launch-growth term.
+const NC = { const: 4.05, loglast: 0.81, fav: 4.06, sess: 0.47, clim: 1.02, lrf: 0.71 };
 // Breakout-probability logistic layer, features:
 // [1, ld, ld^2, isYoung, favCapped, sessCapped, climate*10, ld*isYoung].
-const BETA = [-1.27, 2.03, 0.02, -0.35, 0.4, 1.12, 2.43, -0.41];
+// Refitted after the launch-growth term changed the young projections.
+const BETA = [-1.25, 2.12, 0.05, -0.17, 0.41, 1.17, 2.32, -0.27];
 
 interface Game {
   id: string;
@@ -150,6 +162,11 @@ function rankGames(games: Game[]): string[] {
     const fav = g.visits > 0 ? g.favorites / g.visits : 0;
     const sess = g.avg_session_min;
     const slope = logSlope(daily);
+    // Launch growth: log(last non-zero day / first non-zero day). 0 when
+    // the game has fewer than two non-zero days (nothing to grow from).
+    const nzDays = daily.filter((d) => d > 0);
+    const lrf =
+      nzDays.length >= 2 ? Math.log(nzDays[nzDays.length - 1] / nzDays[0]) : 0;
 
     let ld: number; // log distance to the breakout threshold
     let tot: number; // median projected 30-day total
@@ -160,7 +177,8 @@ function rankGames(games: Game[]): string[] {
         NC.loglast * Math.log(Math.max(1, last)) +
         NC.fav * fav +
         NC.sess * (sess / 20) +
-        NC.clim * climate * 10;
+        NC.clim * climate * 10 +
+        NC.lrf * lrf;
       const outMed = Math.exp(lp);
       ld = Math.log(outMed / BREAKOUT_VISITS);
       tot = outMed;
